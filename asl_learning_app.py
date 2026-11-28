@@ -1,0 +1,204 @@
+"""Serve the ASL Alphabet Learning Platform and its local MediaPipe/RF API."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+import json
+import threading
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+import cv2
+import joblib
+import mediapipe as mp
+import numpy as np
+import pandas as pd
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
+
+from landmark_rf import image_to_features, render_hand_landmarks
+
+ROOT = Path(__file__).resolve().parent
+FRONTEND_DIR = ROOT / "webapp"
+DEFAULT_MODEL = ROOT / "outputs" / "landmark_rf.joblib"
+DEFAULT_MANIFEST = ROOT / "data" / "landmark_dataset" / "manifest.csv"
+DEFAULT_HAND_MODEL = ROOT / "outputs" / "hand_landmarker.task"
+ACCEPTANCE_THRESHOLD = 10.0
+MAX_REQUEST_BYTES = 2_000_000
+
+MODEL_BUNDLE: dict = {}
+HAND_LANDMARKER = None
+REFERENCE_IMAGES: dict[str, Path] = {}
+INFERENCE_LOCK = threading.Lock()
+
+
+def send_json(handler: SimpleHTTPRequestHandler, payload: dict, status: int = 200) -> None:
+    body = json.dumps(payload).encode("utf-8")
+    handler.send_response(status)
+    handler.send_header("Content-Type", "application/json; charset=utf-8")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.send_header("Cache-Control", "no-store")
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+class AppHandler(SimpleHTTPRequestHandler):
+    """Serve frontend assets and a small, local-only prediction API."""
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/health":
+            send_json(self, {
+                "ready": bool(MODEL_BUNDLE and HAND_LANDMARKER),
+                "letters": MODEL_BUNDLE.get("class_names", []),
+                "reference_letters": sorted(REFERENCE_IMAGES),
+                "threshold": ACCEPTANCE_THRESHOLD,
+            })
+            return
+        if parsed.path.startswith("/api/reference/"):
+            letter = unquote(parsed.path.rsplit("/", 1)[-1]).upper()
+            image_path = REFERENCE_IMAGES.get(letter)
+            if image_path is None or not image_path.is_file():
+                send_json(self, {"error": f"No lesson reference image found for {letter}."}, 404)
+                return
+            content_type = "image/png" if image_path.suffix.lower() == ".png" else "image/jpeg"
+            try:
+                content = image_path.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.end_headers()
+                self.wfile.write(content)
+            except OSError:
+                send_json(self, {"error": "Could not read the reference image."}, 500)
+            return
+        if parsed.path.startswith("/api/"):
+            send_json(self, {"error": "Unknown API endpoint."}, 404)
+            return
+        self.path = parsed.path or "/"
+        super().do_GET()
+
+    def do_POST(self) -> None:
+        if urlparse(self.path).path != "/api/predict":
+            send_json(self, {"error": "Unknown API endpoint."}, 404)
+            return
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            send_json(self, {"error": "Invalid content length."}, 400)
+            return
+        if content_length <= 0 or content_length > MAX_REQUEST_BYTES:
+            send_json(self, {"error": "Frame is empty or too large."}, 413)
+            return
+        try:
+            payload = json.loads(self.rfile.read(content_length))
+            encoded = payload.get("image", "")
+            if "," in encoded:
+                encoded = encoded.split(",", 1)[1]
+            image_bytes = base64.b64decode(encoded, validate=True)
+            frame = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if frame is None:
+                raise ValueError("Could not decode the webcam frame.")
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+            with INFERENCE_LOCK:
+                result = HAND_LANDMARKER.detect(mp_image)
+                if not result.hand_landmarks:
+                    send_json(self, {"detected": False, "probabilities": {}, "candidates": []})
+                    return
+                landmarks = result.hand_landmarks[0]
+                handedness_entries = result.handedness[0] if result.handedness else []
+                handedness = (handedness_entries[0].category_name.lower()
+                              if handedness_entries else "unknown")
+                skeleton = render_hand_landmarks(landmarks)
+                features = image_to_features(skeleton, MODEL_BUNDLE["feature_size"]).reshape(1, -1)
+                model = MODEL_BUNDLE["model"]
+                probabilities = model.predict_proba(features)[0]
+                class_names = MODEL_BUNDLE["class_names"]
+                scores = {class_names[int(class_id)]: float(probability) * 100
+                          for class_id, probability in zip(model.classes_, probabilities)}
+                candidates = sorted(scores.items(), key=lambda item: item[1], reverse=True)[:5]
+            send_json(self, {
+                "detected": True,
+                "handedness": handedness,
+                "probabilities": scores,
+                "candidates": [{"letter": letter, "confidence": confidence}
+                               for letter, confidence in candidates],
+            })
+        except (ValueError, binascii.Error, json.JSONDecodeError) as exc:
+            send_json(self, {"error": str(exc)}, 400)
+        except Exception as exc:  # Keep API failures visible to the frontend without killing the server.
+            print(f"Prediction error: {type(exc).__name__}: {exc}", flush=True)
+            send_json(self, {"error": "Could not process this camera frame."}, 500)
+
+    def log_message(self, format: str, *args) -> None:
+        print(f"[{self.log_date_time_string()}] {format % args}", flush=True)
+
+
+def load_assets(model_path: Path, manifest_path: Path, hand_model_path: Path) -> None:
+    global MODEL_BUNDLE, HAND_LANDMARKER, REFERENCE_IMAGES
+    if not model_path.is_file():
+        raise FileNotFoundError(f"Random Forest model not found: {model_path}")
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Dataset manifest not found: {manifest_path}")
+    if not hand_model_path.is_file():
+        raise FileNotFoundError(f"MediaPipe hand model not found: {hand_model_path}")
+    if not FRONTEND_DIR.is_dir():
+        raise FileNotFoundError(f"Frontend directory not found: {FRONTEND_DIR}")
+
+    MODEL_BUNDLE = joblib.load(model_path)
+    required = {"model", "class_names", "feature_size"}
+    if not required.issubset(MODEL_BUNDLE):
+        raise ValueError(f"Model bundle must contain: {', '.join(sorted(required))}")
+    frame = pd.read_csv(manifest_path)
+    train_rows = frame.loc[frame["split"] == "train", ["label", "image_path"]]
+    references: dict[str, Path] = {}
+    for row in train_rows.itertuples(index=False):
+        references.setdefault(str(row.label).upper(), Path(row.image_path))
+    REFERENCE_IMAGES = references
+
+    options = vision.HandLandmarkerOptions(
+        base_options=python.BaseOptions(model_asset_path=str(hand_model_path)),
+        running_mode=vision.RunningMode.IMAGE,
+        num_hands=1,
+        min_hand_detection_confidence=0.5,
+        min_hand_presence_confidence=0.5,
+    )
+    HAND_LANDMARKER = vision.HandLandmarker.create_from_options(options)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
+    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
+    parser.add_argument("--hand-model", type=Path, default=DEFAULT_HAND_MODEL)
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="Bind locally by default so webcam frames remain on this computer.")
+    parser.add_argument("--port", type=int, default=8765)
+    args = parser.parse_args()
+
+    try:
+        load_assets(args.model.expanduser(), args.manifest.expanduser(), args.hand_model.expanduser())
+    except Exception as exc:
+        parser.error(f"Could not start the app: {exc}")
+
+    server = ThreadingHTTPServer((args.host, args.port), partial(AppHandler, directory=str(FRONTEND_DIR)))
+    print(f"ASL Alphabet Learning Platform running at http://{args.host}:{args.port}")
+    print("Press Ctrl+C to stop. Camera frames are processed locally.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping app...")
+    finally:
+        server.server_close()
+        if HAND_LANDMARKER is not None:
+            HAND_LANDMARKER.close()
+
+
+if __name__ == "__main__":
+    main()

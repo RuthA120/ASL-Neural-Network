@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#102443">
+  <title>ASL Alphabet Learning Platform</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#home" id="brandHome" aria-label="ASL Alphabet Learning Platform home">
+      <span class="brand-mark" aria-hidden="true">A</span>
+      <span class="brand-name">ASL Alphabet<br><strong>Learning Platform</strong></span>
+    </a>
+    <div class="topbar-right">
+      <span class="local-badge"><span class="status-dot"></span> Camera stays on this device</span>
+      <button class="text-button" id="homeButton" type="button">My lessons</button>
+    </div>
+  </header>
+
+  <main id="mainContent">
+    <section id="homeView" class="home-view" aria-labelledby="homeTitle">
+      <div class="hero-card">
+        <div class="hero-copy">
+          <div class="eyebrow"><span class="eyebrow-line"></span> YOUR ASL STARTS HERE</div>
+          <h1 id="homeTitle">Learn the alphabet,<br><span>one sign at a time.</span></h1>
+          <p>Practice each letter with a visual guide, then try it from memory. Your progress stays saved on this device.</p>
+          <div class="hero-actions">
+            <button class="primary-button" id="continueButton" type="button">Start learning <span aria-hidden="true">→</span></button>
+            <div class="journey-note"><span class="journey-icon">✦</span><span>4 guided tries + 4 from memory<br>for every letter</span></div>
+          </div>
+        </div>
+        <div class="hero-art" aria-hidden="true">
+          <div class="hero-ring ring-one"></div><div class="hero-ring ring-two"></div>
+          <div class="hero-letter">A</div>
+          <div class="hero-chip chip-top">HELLO</div><div class="hero-chip chip-bottom">KEEP GOING</div>
+          <div class="hero-star star-one">✦</div><div class="hero-star star-two">✧</div>
+        </div>
+      </div>
+
+      <section class="lesson-section" aria-labelledby="lessonsTitle">
+        <div class="section-heading">
+          <div>
+            <div class="eyebrow muted-eyebrow">YOUR LEARNING PATH</div>
+            <h2 id="lessonsTitle">Choose a letter</h2>
+          </div>
+          <div class="progress-summary">
+            <div class="progress-label"><span id="completionCount">0 of 26 complete</span><strong id="completionPercent">0%</strong></div>
+            <div class="progress-track"><span id="overallProgress"></span></div>
+          </div>
+        </div>
+        <div id="letterGrid" class="letter-grid" aria-live="polite"></div>
+      </section>
+      <footer class="home-footer"><span>Small steps make confident signs.</span><span class="footer-heart">♥</span></footer>
+    </section>
+
+    <section id="lessonView" class="lesson-view" hidden aria-labelledby="lessonTitle">
+      <button id="backButton" class="back-button" type="button"><span aria-hidden="true">←</span> All letters</button>
+      <div class="lesson-title-row">
+        <div>
+          <div class="eyebrow muted-eyebrow">LETTER LESSON</div>
+          <h1 id="lessonTitle">Letter A</h1>
+          <p id="lessonSubtitle">Look at the sign, then show it in the camera.</p>
+        </div>
+        <div class="stepper" aria-label="Lesson steps">
+          <div class="step active" id="stepOne"><span>1</span><label>With a guide</label></div>
+          <div class="step-connector"></div>
+          <div class="step" id="stepTwo"><span>2</span><label>From memory</label></div>
+        </div>
+      </div>
+
+      <div class="lesson-layout">
+        <aside class="reference-card" id="referenceCard">
+          <div class="reference-head"><span class="reference-kicker">YOUR SIGN GUIDE</span><span class="reference-letter" id="referenceLetter">A</span></div>
+          <div class="reference-image-wrap">
+            <img id="referenceImage" alt="MediaPipe skeleton guide for the ASL letter A">
+            <div class="image-loading" id="imageLoading">Loading sign guide…</div>
+          </div>
+          <div class="reference-caption"><span class="guide-check">✓</span><span>Study the hand shape and finger positions.</span></div>
+        </aside>
+
+        <section class="practice-card" aria-label="Webcam practice">
+          <div class="practice-head">
+            <div><span class="reference-kicker">YOUR TURN</span><h2 id="practiceHeading">Show us A</h2></div>
+            <span class="live-pill" id="cameraState"><i></i> CAMERA OFF</span>
+          </div>
+          <div class="video-stage" id="videoStage">
+            <video id="cameraVideo" autoplay playsinline muted></video>
+            <div class="video-overlay" id="videoOverlay">
+              <div class="camera-symbol"><span></span></div>
+              <strong>Ready when you are</strong>
+              <p>Turn on your camera and place your hand clearly in view.</p>
+              <button class="primary-button camera-start" id="startCamera" type="button">Turn on camera</button>
+            </div>
+            <div class="video-status" id="videoStatus" hidden>Waiting for a hand…</div>
+            <div class="mirror-label"><span>↔</span> Mirrored preview</div>
+          </div>
+          <div class="recognition-row">
+            <div class="recognition-copy"><span id="recognitionLabel">Feedback</span><strong id="recognitionValue">Show the sign to begin</strong></div>
+          </div>
+          <div class="hand-reminder"><span aria-hidden="true">✋</span> Use your left hand for each sign.</div>
+          <div class="attempt-area">
+            <div class="attempt-heading"><span id="attemptPrompt">Show A 4 times</span><span id="attemptCount">0 / 4</span></div>
+            <div class="attempt-dots" id="attemptDots" aria-label="Four attempts required"></div>
+            <p class="attempt-hint" id="attemptHint">After each accepted sign, lower your hand briefly before repeating.</p>
+          </div>
+          <button class="secondary-button stop-camera" id="stopCamera" type="button" hidden>Turn off camera</button>
+        </section>
+      </div>
+
+      <div class="lesson-footnote"><span class="shield-icon">◈</span> Your camera video is processed locally and is not saved.</div>
+      <section id="lessonComplete" class="lesson-complete" hidden aria-live="polite">
+        <div class="complete-burst" aria-hidden="true">✓</div>
+        <div class="eyebrow muted-eyebrow">LESSON COMPLETE</div>
+        <h2>You learned <span id="completedLetter">A</span>!</h2>
+        <p>You practiced with a guide and then recalled the sign from memory. Great work.</p>
+        <button class="primary-button" id="returnHomeButton" type="button">Back to all letters <span aria-hidden="true">→</span></button>
+      </section>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>
