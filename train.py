@@ -107,19 +107,18 @@ def evaluate_validation(model: nn.Module, loader: DataLoader, criterion: nn.Modu
             labels_all.extend(labels.cpu().tolist())
             predictions_all.extend(predictions.cpu().tolist())
     label_ids = list(range(len(class_names)))
-    recalls = recall_score(labels_all, predictions_all, labels=label_ids,
-                           average=None, zero_division=0)
     matrix = confusion_matrix(labels_all, predictions_all, labels=label_ids)
     supports = matrix.sum(axis=1)
     return {
-        "loss": total_loss / len(loader.dataset),
+        "loss": total_loss / len(loader.dataset), # type: ignore
         "accuracy": accuracy_score(labels_all, predictions_all),
         "macro_recall": recall_score(labels_all, predictions_all, labels=label_ids,
                                       average="macro", zero_division=0),
         "weighted_recall": recall_score(labels_all, predictions_all, labels=label_ids,
                                          average="weighted", zero_division=0),
         "per_class": {
-            name: {"recall": float(recalls[i]), "support": int(supports[i]),
+                 name: {"recall": float(matrix[i, i] / supports[i]) if supports[i] else 0.0,
+                     "support": int(supports[i]),
                    "accuracy": float(matrix[i, i] / supports[i]) if supports[i] else 0.0}
             for i, name in enumerate(class_names)
         },

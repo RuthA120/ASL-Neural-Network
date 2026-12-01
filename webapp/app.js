@@ -74,6 +74,12 @@ function renderHome() {
     count === ALPHABET.length ? 'Review your letters →' : 'Continue learning →';
 }
 
+function SignIn() {
+  document.getElementById('signInButton').addEventListener('click', () => {
+     window.location.href = '/login.html';
+  });
+}
+
 async function showHome() {
   await stopCamera();
   lessonView.hidden = true;
@@ -301,6 +307,7 @@ async function stopCamera() {
 }
 
 async function initialize() {
+  SignIn();
   byId('imageLoading').classList.remove('loaded');
   byId('referenceImage').addEventListener('load', () => byId('imageLoading').classList.add('loaded'));
   byId('referenceImage').addEventListener('error', () => {

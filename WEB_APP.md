@@ -18,6 +18,16 @@ Then open [http://127.0.0.1:8765](http://127.0.0.1:8765) in a browser and allow 
 
 Override any path with `--model`, `--hand-model`, or `--manifest`. The server binds to localhost by default. Camera frames are sent only to the local Python server and are not saved.
 
+## Local accounts
+
+The login page submits to `POST /api/auth/signup` and `POST /api/auth/login`.
+Credential hashes are stored in the project-root `credentials.json`, which is
+excluded from Git. Passwords are stored as salted PBKDF2 hashes, not plaintext.
+
+This is a local demo: a successful sign-in redirects to the app, but the server
+does not create a login session or restrict lesson endpoints. Do not expose this
+HTTP server to a public network as a production authentication service.
+
 ## Lesson flow
 
 Each supported letter has two stages:

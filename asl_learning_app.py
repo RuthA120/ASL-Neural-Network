@@ -20,6 +20,7 @@ import pandas as pd
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
 
+from credentials import save_credential, verify_credential
 from landmark_rf import image_to_features, render_hand_landmarks
 
 ROOT = Path(__file__).resolve().parent
@@ -27,8 +28,12 @@ FRONTEND_DIR = ROOT / "webapp"
 DEFAULT_MODEL = ROOT / "outputs" / "landmark_rf.joblib"
 DEFAULT_MANIFEST = ROOT / "data" / "landmark_dataset" / "manifest.csv"
 DEFAULT_HAND_MODEL = ROOT / "outputs" / "hand_landmarker.task"
+CREDENTIALS_FILE = ROOT / "credentials.json"
 ACCEPTANCE_THRESHOLD = 10.0
 MAX_REQUEST_BYTES = 2_000_000
+MAX_AUTH_REQUEST_BYTES = 16_384
+MAX_USERNAME_LENGTH = 64
+MAX_PASSWORD_LENGTH = 1024
 
 MODEL_BUNDLE: dict = {}
 HAND_LANDMARKER = None
@@ -83,8 +88,62 @@ class AppHandler(SimpleHTTPRequestHandler):
         self.path = parsed.path or "/"
         super().do_GET()
 
+    def handle_auth_request(self, path: str) -> None:
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            send_json(self, {"error": "Invalid content length."}, 400)
+            return
+        if content_length <= 0 or content_length > MAX_AUTH_REQUEST_BYTES:
+            send_json(self, {"error": "Request is empty or too large."}, 413)
+            return
+        try:
+            payload = json.loads(self.rfile.read(content_length))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            send_json(self, {"error": "Request body must be valid JSON."}, 400)
+            return
+        if not isinstance(payload, dict):
+            send_json(self, {"error": "Request body must be a JSON object."}, 400)
+            return
+
+        username = payload.get("username")
+        password = payload.get("password")
+        if not isinstance(username, str) or not isinstance(password, str):
+            send_json(self, {"error": "Username and password are required."}, 400)
+            return
+        username = username.strip()
+        if not username or len(username) > MAX_USERNAME_LENGTH:
+            send_json(self, {"error": f"Username must be 1-{MAX_USERNAME_LENGTH} characters."}, 400)
+            return
+        if not password or len(password) > MAX_PASSWORD_LENGTH:
+            send_json(self, {"error": "Password is required and must be at most 1024 characters."}, 400)
+            return
+
+        try:
+            if path == "/api/auth/signup":
+                if len(password) < 8:
+                    send_json(self, {"error": "Password must be at least 8 characters."}, 400)
+                    return
+                if not save_credential(CREDENTIALS_FILE, username, password):
+                    send_json(self, {"error": "That username is already registered."}, 409)
+                    return
+                send_json(self, {"message": "Account created. You can now sign in."}, 201)
+                return
+
+            if verify_credential(CREDENTIALS_FILE, username, password):
+                send_json(self, {"message": "Sign in successful."})
+            else:
+                send_json(self, {"error": "Invalid username or password."}, 401)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"Authentication storage error: {type(exc).__name__}: {exc}", flush=True)
+            send_json(self, {"error": "Could not access credential storage."}, 500)
+
     def do_POST(self) -> None:
-        if urlparse(self.path).path != "/api/predict":
+        path = urlparse(self.path).path
+        if path in {"/api/auth/signup", "/api/auth/login"}:
+            self.handle_auth_request(path)
+            return
+        if path != "/api/predict":
             send_json(self, {"error": "Unknown API endpoint."}, 404)
             return
         try:
