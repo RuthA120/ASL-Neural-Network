@@ -1,5 +1,4 @@
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
-const COMPLETED_KEY = 'aslAlphabetLearning.completed.v1';
 const ACCEPTANCE_THRESHOLD = 10;
 
 const byId = (id) => document.getElementById(id);
@@ -14,7 +13,8 @@ const captureContext = captureCanvas.getContext('2d', { willReadFrequently: fals
 
 let modelLetters = [];
 let referenceLetters = [];
-let completedLetters = readCompleted();
+let completedLetters = new Set();
+let signedIn = false;
 let currentLesson = null;
 let cameraStream = null;
 let pollTimer = null;
@@ -22,21 +22,15 @@ let polling = false;
 let belowThresholdSince = null;
 let toastTimer = null;
 
-function readCompleted() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(COMPLETED_KEY) || '[]');
-    return new Set(Array.isArray(saved) ? saved : []);
-  } catch {
-    return new Set();
-  }
-}
-
-function saveCompleted() {
-  try {
-    localStorage.setItem(COMPLETED_KEY, JSON.stringify([...completedLetters]));
-  } catch {
-    showToast('Progress could not be saved in this browser.');
-  }
+async function saveCompleted(letter) {
+  const response = await fetch('/api/progress', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ completed: [...completedLetters, letter] })
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Progress could not be saved.');
+  completedLetters = new Set(result.completed);
 }
 
 function showToast(message) {
@@ -75,9 +69,58 @@ function renderHome() {
 }
 
 function SignIn() {
-  document.getElementById('signInButton').addEventListener('click', () => {
+  byId('signInButton').addEventListener('click', () => {
      window.location.href = '/login.html';
   });
+  byId('signOutButton').addEventListener('click', async () => {
+    const signOutButton = byId('signOutButton');
+    signOutButton.disabled = true;
+    try {
+      const response = await fetch('/api/auth/logout', { method: 'POST' });
+      if (!response.ok) throw new Error('Sign out could not be completed.');
+      setSignedIn(false);
+      completedLetters.clear();
+      await showHome();
+    } catch (error) {
+      console.error('Sign-out failed:', error);
+      showToast(error instanceof Error ? error.message : 'Sign out could not be completed.');
+    } finally {
+      signOutButton.disabled = false;
+    }
+  });
+}
+
+function setSignedIn(isSignedIn) {
+  signedIn = Boolean(isSignedIn);
+  byId('signInButton').hidden = signedIn;
+  byId('signOutButton').hidden = !signedIn;
+}
+
+async function loadAuthState() {
+  try {
+    const response = await fetch('/api/auth/session');
+    if (!response.ok) throw new Error(`Session status request failed (${response.status}).`);
+    const session = await response.json();
+    setSignedIn(session.authenticated === true);
+    completedLetters = new Set();
+    if (signedIn) {
+      const progressResponse = await fetch('/api/progress');
+      const progress = await progressResponse.json();
+      if (!progressResponse.ok) {
+        throw new Error(progress.error || 'Could not load saved progress.');
+      }
+      if (!Array.isArray(progress.completed) ||
+          progress.completed.some((letter) => !ALPHABET.includes(letter))) {
+        throw new Error('The saved progress response is invalid.');
+      }
+      completedLetters = new Set(progress.completed);
+    }
+  } catch (error) {
+    console.error('Could not load sign-in status:', error);
+    setSignedIn(false);
+    completedLetters.clear();
+    showToast('Could not check sign-in status.');
+  }
 }
 
 async function showHome() {
@@ -221,8 +264,16 @@ function registerSuccess() {
 
 async function completeLesson() {
   const letter = currentLesson.letter;
-  completedLetters.add(letter);
-  saveCompleted();
+  if (signedIn) {
+    try {
+      await saveCompleted(letter);
+    } catch (error) {
+      console.error('Could not save lesson progress:', error);
+      showToast(error instanceof Error ? error.message : 'Progress could not be saved.');
+    }
+  } else {
+    showToast('Sign in to save your progress.');
+  }
   await stopCamera();
   document.querySelector('.lesson-layout').hidden = true;
   document.querySelector('.lesson-footnote').hidden = true;
@@ -308,6 +359,7 @@ async function stopCamera() {
 
 async function initialize() {
   SignIn();
+  await loadAuthState();
   byId('imageLoading').classList.remove('loaded');
   byId('referenceImage').addEventListener('load', () => byId('imageLoading').classList.add('loaded'));
   byId('referenceImage').addEventListener('error', () => {

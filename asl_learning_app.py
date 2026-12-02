@@ -6,8 +6,11 @@ import argparse
 import base64
 import binascii
 import json
+import secrets
 import threading
+import time
 from functools import partial
+from http.cookies import CookieError, SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -20,7 +23,7 @@ import pandas as pd
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
 
-from credentials import save_credential, verify_credential
+from credentials import load_progress, save_credential, save_progress, verify_credential
 from landmark_rf import image_to_features, render_hand_landmarks
 
 ROOT = Path(__file__).resolve().parent
@@ -34,19 +37,27 @@ MAX_REQUEST_BYTES = 2_000_000
 MAX_AUTH_REQUEST_BYTES = 16_384
 MAX_USERNAME_LENGTH = 64
 MAX_PASSWORD_LENGTH = 1024
+SESSION_COOKIE_NAME = "asl_session"
+SESSION_TTL_SECONDS = 8 * 60 * 60
 
 MODEL_BUNDLE: dict = {}
 HAND_LANDMARKER = None
 REFERENCE_IMAGES: dict[str, Path] = {}
 INFERENCE_LOCK = threading.Lock()
+SESSIONS: dict[str, tuple[str, float]] = {}
+SESSIONS_LOCK = threading.Lock()
 
 
-def send_json(handler: SimpleHTTPRequestHandler, payload: dict, status: int = 200) -> None:
+def send_json(handler: SimpleHTTPRequestHandler, payload: dict, status: int = 200,
+              headers: dict[str, str] | None = None) -> None:
     body = json.dumps(payload).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("Cache-Control", "no-store")
+    if headers:
+        for name, value in headers.items():
+            handler.send_header(name, value)
     handler.end_headers()
     handler.wfile.write(body)
 
@@ -54,8 +65,48 @@ def send_json(handler: SimpleHTTPRequestHandler, payload: dict, status: int = 20
 class AppHandler(SimpleHTTPRequestHandler):
     """Serve frontend assets and a small, local-only prediction API."""
 
+    def authenticated_username(self) -> str | None:
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get("Cookie", ""))
+        except CookieError:
+            return None
+        morsel = cookie.get(SESSION_COOKIE_NAME)
+        if morsel is None:
+            return None
+
+        with SESSIONS_LOCK:
+            session = SESSIONS.get(morsel.value)
+            if session is None:
+                return None
+            username, expires_at = session
+            if expires_at <= time.time():
+                SESSIONS.pop(morsel.value, None)
+                return None
+            return username
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/auth/session":
+            username = self.authenticated_username()
+            send_json(self, {
+                "authenticated": username is not None,
+                "username": username,
+            })
+            return
+        if parsed.path == "/api/progress":
+            username = self.authenticated_username()
+            if username is None:
+                send_json(self, {"error": "Sign in to view saved progress."}, 401)
+                return
+            try:
+                completed = load_progress(CREDENTIALS_FILE, username)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                print(f"Progress storage error: {type(exc).__name__}: {exc}", flush=True)
+                send_json(self, {"error": "Could not load saved progress."}, 500)
+                return
+            send_json(self, {"completed": completed})
+            return
         if parsed.path == "/api/health":
             send_json(self, {
                 "ready": bool(MODEL_BUNDLE and HAND_LANDMARKER),
@@ -131,7 +182,17 @@ class AppHandler(SimpleHTTPRequestHandler):
                 return
 
             if verify_credential(CREDENTIALS_FILE, username, password):
-                send_json(self, {"message": "Sign in successful."})
+                token = secrets.token_urlsafe(32)
+                now = time.time()
+                with SESSIONS_LOCK:
+                    expired = [key for key, (_, expiry) in SESSIONS.items() if expiry <= now]
+                    for key in expired:
+                        SESSIONS.pop(key, None)
+                    SESSIONS[token] = (username, now + SESSION_TTL_SECONDS)
+                cookie = (f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; "
+                          f"SameSite=Lax; Max-Age={SESSION_TTL_SECONDS}")
+                send_json(self, {"message": "Sign in successful."},
+                          headers={"Set-Cookie": cookie})
             else:
                 send_json(self, {"error": "Invalid username or password."}, 401)
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -140,8 +201,59 @@ class AppHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path == "/api/progress":
+            username = self.authenticated_username()
+            if username is None:
+                send_json(self, {"error": "Sign in to save progress."}, 401)
+                return
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                send_json(self, {"error": "Invalid content length."}, 400)
+                return
+            if content_length <= 0 or content_length > MAX_AUTH_REQUEST_BYTES:
+                send_json(self, {"error": "Request is empty or too large."}, 413)
+                return
+            try:
+                payload = json.loads(self.rfile.read(content_length))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                send_json(self, {"error": "Request body must be valid JSON."}, 400)
+                return
+            if not isinstance(payload, dict) or not isinstance(payload.get("completed"), list):
+                send_json(self, {"error": "Request must include a completed letters list."}, 400)
+                return
+            if any(
+                not isinstance(letter, str) or len(letter) != 1
+                or letter not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                for letter in payload["completed"]
+            ):
+                send_json(self, {"error": "Completed letters must be uppercase A-Z."}, 400)
+                return
+            try:
+                completed = save_progress(CREDENTIALS_FILE, username, payload["completed"])
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                print(f"Progress storage error: {type(exc).__name__}: {exc}", flush=True)
+                send_json(self, {"error": "Could not save progress."}, 500)
+                return
+            send_json(self, {"completed": completed})
+            return
         if path in {"/api/auth/signup", "/api/auth/login"}:
             self.handle_auth_request(path)
+            return
+        if path == "/api/auth/logout":
+            cookie = SimpleCookie()
+            try:
+                cookie.load(self.headers.get("Cookie", ""))
+            except CookieError:
+                pass
+            morsel = cookie.get(SESSION_COOKIE_NAME)
+            if morsel is not None:
+                with SESSIONS_LOCK:
+                    SESSIONS.pop(morsel.value, None)
+            expired_cookie = (f"{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; "
+                              "SameSite=Lax; Max-Age=0")
+            send_json(self, {"message": "Signed out."},
+                      headers={"Set-Cookie": expired_cookie})
             return
         if path != "/api/predict":
             send_json(self, {"error": "Unknown API endpoint."}, 404)
