@@ -15,6 +15,8 @@ let modelLetters = [];
 let referenceLetters = [];
 let completedLetters = new Set();
 let signedIn = false;
+let canAccessLessons = false;
+let lessonsOpen = false;
 let currentLesson = null;
 let cameraStream = null;
 let pollTimer = null;
@@ -64,8 +66,39 @@ function renderHome() {
   byId('completionCount').textContent = `${count} of ${ALPHABET.length} complete`;
   byId('completionPercent').textContent = `${percent}%`;
   byId('overallProgress').style.width = `${percent}%`;
-  byId('continueButton').textContent = count === 0 ? 'Start learning →' :
-    count === ALPHABET.length ? 'Review your letters →' : 'Continue learning →';
+  if (canAccessLessons && lessonsOpen) {
+    byId('continueButton').textContent = count === 0 ? 'Start learning →' :
+      count === ALPHABET.length ? 'Review your letters →' : 'Continue learning →';
+  }
+}
+
+function updateAccessUI() {
+  const lessonSection = byId('lessonSection');
+  byId('homeButton').hidden = !canAccessLessons;
+  lessonSection.hidden = !canAccessLessons || !lessonsOpen;
+  if (!signedIn) {
+    byId('accessMessage').textContent = 'Sign in or create an account to start learning.';
+    byId('continueButton').hidden = false;
+    byId('continueButton').textContent = 'Sign In or Create Account →';
+  } else if (!canAccessLessons) {
+    byId('accessMessage').textContent = 'Your account does not have permission to access lessons.';
+    byId('continueButton').hidden = true;
+  } else {
+    byId('accessMessage').textContent = 'Practice each letter with a visual guide, then try it from memory. Your progress is saved to your account.';
+    byId('continueButton').hidden = false;
+    byId('continueButton').textContent = lessonsOpen
+      ? 'Start learning →'
+      : 'Open My Lessons →';
+  }
+}
+
+async function showMyLessons() {
+  if (!canAccessLessons) return;
+  if (homeView.hidden) await showHome();
+  lessonsOpen = true;
+  updateAccessUI();
+  renderHome();
+  byId('lessonSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function SignIn() {
@@ -79,7 +112,9 @@ function SignIn() {
       const response = await fetch('/api/auth/logout', { method: 'POST' });
       if (!response.ok) throw new Error('Sign out could not be completed.');
       setSignedIn(false);
+      lessonsOpen = false;
       completedLetters.clear();
+      updateAccessUI();
       await showHome();
     } catch (error) {
       console.error('Sign-out failed:', error);
@@ -90,10 +125,12 @@ function SignIn() {
   });
 }
 
-function setSignedIn(isSignedIn) {
+function setSignedIn(isSignedIn, hasLessonAccess = false) {
   signedIn = Boolean(isSignedIn);
+  canAccessLessons = signedIn && Boolean(hasLessonAccess);
   byId('signInButton').hidden = signedIn;
   byId('signOutButton').hidden = !signedIn;
+  updateAccessUI();
 }
 
 async function loadAuthState() {
@@ -101,9 +138,9 @@ async function loadAuthState() {
     const response = await fetch('/api/auth/session');
     if (!response.ok) throw new Error(`Session status request failed (${response.status}).`);
     const session = await response.json();
-    setSignedIn(session.authenticated === true);
+    setSignedIn(session.authenticated === true, session.can_access_lessons === true);
     completedLetters = new Set();
-    if (signedIn) {
+    if (canAccessLessons) {
       const progressResponse = await fetch('/api/progress');
       const progress = await progressResponse.json();
       if (!progressResponse.ok) {
@@ -128,6 +165,7 @@ async function showHome() {
   lessonView.hidden = true;
   homeView.hidden = false;
   currentLesson = null;
+  updateAccessUI();
   renderHome();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -161,6 +199,7 @@ function drawAttemptDots() {
 }
 
 function startLesson(letter) {
+  if (!canAccessLessons) return;
   if (!modelLetters.includes(letter) || !referenceLetters.includes(letter)) {
     showToast(`The ${letter} lesson is not available in the current model.`);
     return;
@@ -264,7 +303,7 @@ function registerSuccess() {
 
 async function completeLesson() {
   const letter = currentLesson.letter;
-  if (signedIn) {
+  if (canAccessLessons) {
     try {
       await saveCompleted(letter);
     } catch (error) {
@@ -365,12 +404,20 @@ async function initialize() {
   byId('referenceImage').addEventListener('error', () => {
     byId('imageLoading').textContent = 'Sign guide unavailable';
   });
-  byId('homeButton').addEventListener('click', () => void showHome());
+  byId('homeButton').addEventListener('click', () => void showMyLessons());
   byId('backButton').addEventListener('click', () => void showHome());
   byId('returnHomeButton').addEventListener('click', () => void showHome());
   byId('startCamera').addEventListener('click', () => void startCamera());
   byId('stopCamera').addEventListener('click', () => void stopCamera());
   byId('continueButton').addEventListener('click', () => {
+    if (!canAccessLessons) {
+      if (!signedIn) window.location.href = '/login.html';
+      return;
+    }
+    if (!lessonsOpen) {
+      void showMyLessons();
+      return;
+    }
     const next = ALPHABET.find((letter) => modelLetters.includes(letter) &&
       referenceLetters.includes(letter) && !completedLetters.has(letter));
     if (next) startLesson(next);
@@ -383,6 +430,11 @@ async function initialize() {
   window.addEventListener('beforeunload', () => {
     if (cameraStream) for (const track of cameraStream.getTracks()) track.stop();
   });
+
+  if (!canAccessLessons) {
+    renderHome();
+    return;
+  }
 
   try {
     const response = await fetch('/api/health');

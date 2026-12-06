@@ -8,12 +8,44 @@ import json
 import os
 import tempfile
 import threading
+import secrets
+import time
 from pathlib import Path
+import jwt
 
 PBKDF2_ITERATIONS = 600_000
 LEGACY_PBKDF2_ITERATIONS = 100_000
 _CREDENTIALS_LOCK = threading.RLock()
 
+JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY") or secrets.token_urlsafe(32)
+ALGORITHM = "HS256"
+JWT_TTL_SECONDS = 8 * 60 * 60
+
+def create_jwt_token(credentials: dict[str, object]) -> str:
+    username = credentials.get("username")
+    role = credentials.get("role")
+    if not isinstance(username, str) or not isinstance(role, str):
+        raise ValueError("JWT credentials must include a username and role.")
+    payload = {
+        "username": username,
+        "role": role,
+        "exp": int(time.time()) + JWT_TTL_SECONDS,
+    }
+    return jwt.encode(payload, JWT_SECRET_KEY, algorithm=ALGORITHM)
+
+def verify_jwt_token(token: str) -> dict[str, object] | None:
+    try:
+        decoded_payload = jwt.decode(
+            token,
+            JWT_SECRET_KEY,
+            algorithms=[ALGORITHM],
+            options={"require": ["exp", "username", "role"]},
+        )
+    except jwt.InvalidTokenError:
+        return None
+    if not isinstance(decoded_payload.get("username"), str) or not isinstance(decoded_payload.get("role"), str):
+        return None
+    return decoded_payload
 
 def hash_password(password: str, salt: bytes | None = None,
                   iterations: int = PBKDF2_ITERATIONS) -> dict[str, str]:
@@ -76,6 +108,7 @@ def save_credential(filepath: str | Path, username: str, password: str) -> bool:
         credential_entry: dict[str, object] = {}
         credential_entry.update(hash_password(password))
         credentials[username] = credential_entry
+        credentials[username]["role"] = "user"  # Assign a default role
         _write_credentials(path, credentials)
     return True
 

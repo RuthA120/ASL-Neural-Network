@@ -17,7 +17,7 @@
       <button id="signInButton" class="text-button" type="button">Sign In</button>
       <button id="signOutButton" class="text-button" type="button" hidden>Sign Out</button>
       <span class="local-badge"><span class="status-dot"></span> Camera stays on this device</span>
-      <button class="text-button" id="homeButton" type="button">My lessons</button>
+      <button class="text-button" id="homeButton" type="button" hidden>My Lessons</button>
     </div>
   </header>
 
@@ -27,9 +27,9 @@
         <div class="hero-copy">
           <div class="eyebrow"><span class="eyebrow-line"></span> YOUR ASL STARTS HERE</div>
           <h1 id="homeTitle">Learn the alphabet,<br><span>one sign at a time.</span></h1>
-          <p>Practice each letter with a visual guide, then try it from memory. Sign in to save your progress to your account.</p>
+          <p id="accessMessage">Sign in or create an account to start learning.</p>
           <div class="hero-actions">
-            <button class="primary-button" id="continueButton" type="button">Start learning <span aria-hidden="true">→</span></button>
+            <button class="primary-button" id="continueButton" type="button">Sign In or Create Account <span aria-hidden="true">→</span></button>
             <div class="journey-note"><span class="journey-icon">✦</span><span>4 guided tries + 4 from memory<br>for every letter</span></div>
           </div>
         </div>
@@ -41,7 +41,7 @@
         </div>
       </div>
 
-      <section class="lesson-section" aria-labelledby="lessonsTitle">
+      <section class="lesson-section" id="lessonSection" aria-labelledby="lessonsTitle" hidden>
         <div class="section-heading">
           <div>
             <div class="eyebrow muted-eyebrow">YOUR LEARNING PATH</div>

@@ -6,9 +6,7 @@ import argparse
 import base64
 import binascii
 import json
-import secrets
 import threading
-import time
 from functools import partial
 from http.cookies import CookieError, SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -23,7 +21,16 @@ import pandas as pd
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
 
-from credentials import load_progress, save_credential, save_progress, verify_credential
+from credentials import (
+    JWT_TTL_SECONDS,
+    create_jwt_token,
+    load_credentials,
+    load_progress,
+    save_credential,
+    save_progress,
+    verify_credential,
+    verify_jwt_token,
+)
 from landmark_rf import image_to_features, render_hand_landmarks
 
 ROOT = Path(__file__).resolve().parent
@@ -38,14 +45,12 @@ MAX_AUTH_REQUEST_BYTES = 16_384
 MAX_USERNAME_LENGTH = 64
 MAX_PASSWORD_LENGTH = 1024
 SESSION_COOKIE_NAME = "asl_session"
-SESSION_TTL_SECONDS = 8 * 60 * 60
+LESSON_ROLES = {"user", "admin"}
 
 MODEL_BUNDLE: dict = {}
 HAND_LANDMARKER = None
 REFERENCE_IMAGES: dict[str, Path] = {}
 INFERENCE_LOCK = threading.Lock()
-SESSIONS: dict[str, tuple[str, float]] = {}
-SESSIONS_LOCK = threading.Lock()
 
 
 def send_json(handler: SimpleHTTPRequestHandler, payload: dict, status: int = 200,
@@ -65,7 +70,7 @@ def send_json(handler: SimpleHTTPRequestHandler, payload: dict, status: int = 20
 class AppHandler(SimpleHTTPRequestHandler):
     """Serve frontend assets and a small, local-only prediction API."""
 
-    def authenticated_username(self) -> str | None:
+    def authenticated_user(self) -> dict[str, str] | None:
         cookie = SimpleCookie()
         try:
             cookie.load(self.headers.get("Cookie", ""))
@@ -74,33 +79,36 @@ class AppHandler(SimpleHTTPRequestHandler):
         morsel = cookie.get(SESSION_COOKIE_NAME)
         if morsel is None:
             return None
-
-        with SESSIONS_LOCK:
-            session = SESSIONS.get(morsel.value)
-            if session is None:
-                return None
-            username, expires_at = session
-            if expires_at <= time.time():
-                SESSIONS.pop(morsel.value, None)
-                return None
-            return username
+        claims = verify_jwt_token(morsel.value)
+        if claims is None:
+            return None
+        username = claims.get("username")
+        role = claims.get("role")
+        if not isinstance(username, str) or not isinstance(role, str):
+            return None
+        return {"username": username, "role": role}
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path == "/api/auth/session":
-            username = self.authenticated_username()
+            user = self.authenticated_user()
             send_json(self, {
-                "authenticated": username is not None,
-                "username": username,
+                "authenticated": user is not None,
+                "username": user["username"] if user else None,
+                "role": user["role"] if user else None,
+                "can_access_lessons": bool(user and user["role"] in LESSON_ROLES),
             })
             return
         if parsed.path == "/api/progress":
-            username = self.authenticated_username()
-            if username is None:
+            user = self.authenticated_user()
+            if user is None:
                 send_json(self, {"error": "Sign in to view saved progress."}, 401)
                 return
+            if user["role"] not in LESSON_ROLES:
+                send_json(self, {"error": "Your account cannot access lessons."}, 403)
+                return
             try:
-                completed = load_progress(CREDENTIALS_FILE, username)
+                completed = load_progress(CREDENTIALS_FILE, user["username"])
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 print(f"Progress storage error: {type(exc).__name__}: {exc}", flush=True)
                 send_json(self, {"error": "Could not load saved progress."}, 500)
@@ -108,6 +116,13 @@ class AppHandler(SimpleHTTPRequestHandler):
             send_json(self, {"completed": completed})
             return
         if parsed.path == "/api/health":
+            user = self.authenticated_user()
+            if user is None:
+                send_json(self, {"error": "Sign in to access lessons."}, 401)
+                return
+            if user["role"] not in LESSON_ROLES:
+                send_json(self, {"error": "Your account cannot access lessons."}, 403)
+                return
             send_json(self, {
                 "ready": bool(MODEL_BUNDLE and HAND_LANDMARKER),
                 "letters": MODEL_BUNDLE.get("class_names", []),
@@ -116,6 +131,13 @@ class AppHandler(SimpleHTTPRequestHandler):
             })
             return
         if parsed.path.startswith("/api/reference/"):
+            user = self.authenticated_user()
+            if user is None:
+                send_json(self, {"error": "Sign in to access lesson references."}, 401)
+                return
+            if user["role"] not in LESSON_ROLES:
+                send_json(self, {"error": "Your account cannot access lessons."}, 403)
+                return
             letter = unquote(parsed.path.rsplit("/", 1)[-1]).upper()
             image_path = REFERENCE_IMAGES.get(letter)
             if image_path is None or not image_path.is_file():
@@ -127,7 +149,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(content)))
-                self.send_header("Cache-Control", "public, max-age=3600")
+                self.send_header("Cache-Control", "private, no-store")
                 self.end_headers()
                 self.wfile.write(content)
             except OSError:
@@ -182,15 +204,15 @@ class AppHandler(SimpleHTTPRequestHandler):
                 return
 
             if verify_credential(CREDENTIALS_FILE, username, password):
-                token = secrets.token_urlsafe(32)
-                now = time.time()
-                with SESSIONS_LOCK:
-                    expired = [key for key, (_, expiry) in SESSIONS.items() if expiry <= now]
-                    for key in expired:
-                        SESSIONS.pop(key, None)
-                    SESSIONS[token] = (username, now + SESSION_TTL_SECONDS)
+                credentials = load_credentials(CREDENTIALS_FILE)
+                entry = credentials.get(username)
+                role = entry.get("role", "user") if entry else None
+                if not isinstance(role, str):
+                    send_json(self, {"error": "Account role is invalid."}, 500)
+                    return
+                token = create_jwt_token({"username": username, "role": role})
                 cookie = (f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; "
-                          f"SameSite=Lax; Max-Age={SESSION_TTL_SECONDS}")
+                          f"SameSite=Lax; Max-Age={JWT_TTL_SECONDS}")
                 send_json(self, {"message": "Sign in successful."},
                           headers={"Set-Cookie": cookie})
             else:
@@ -202,9 +224,12 @@ class AppHandler(SimpleHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urlparse(self.path).path
         if path == "/api/progress":
-            username = self.authenticated_username()
-            if username is None:
+            user = self.authenticated_user()
+            if user is None:
                 send_json(self, {"error": "Sign in to save progress."}, 401)
+                return
+            if user["role"] not in LESSON_ROLES:
+                send_json(self, {"error": "Your account cannot access lessons."}, 403)
                 return
             try:
                 content_length = int(self.headers.get("Content-Length", "0"))
@@ -230,7 +255,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                 send_json(self, {"error": "Completed letters must be uppercase A-Z."}, 400)
                 return
             try:
-                completed = save_progress(CREDENTIALS_FILE, username, payload["completed"])
+                completed = save_progress(CREDENTIALS_FILE, user["username"], payload["completed"])
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 print(f"Progress storage error: {type(exc).__name__}: {exc}", flush=True)
                 send_json(self, {"error": "Could not save progress."}, 500)
@@ -241,15 +266,6 @@ class AppHandler(SimpleHTTPRequestHandler):
             self.handle_auth_request(path)
             return
         if path == "/api/auth/logout":
-            cookie = SimpleCookie()
-            try:
-                cookie.load(self.headers.get("Cookie", ""))
-            except CookieError:
-                pass
-            morsel = cookie.get(SESSION_COOKIE_NAME)
-            if morsel is not None:
-                with SESSIONS_LOCK:
-                    SESSIONS.pop(morsel.value, None)
             expired_cookie = (f"{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; "
                               "SameSite=Lax; Max-Age=0")
             send_json(self, {"message": "Signed out."},
@@ -257,6 +273,13 @@ class AppHandler(SimpleHTTPRequestHandler):
             return
         if path != "/api/predict":
             send_json(self, {"error": "Unknown API endpoint."}, 404)
+            return
+        user = self.authenticated_user()
+        if user is None:
+            send_json(self, {"error": "Sign in to use lesson recognition."}, 401)
+            return
+        if user["role"] not in LESSON_ROLES:
+            send_json(self, {"error": "Your account cannot access lessons."}, 403)
             return
         try:
             content_length = int(self.headers.get("Content-Length", "0"))
