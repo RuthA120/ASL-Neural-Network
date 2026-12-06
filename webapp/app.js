@@ -1,5 +1,4 @@
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
-const COMPLETED_KEY = 'aslAlphabetLearning.completed.v1';
 const ACCEPTANCE_THRESHOLD = 10;
 
 const byId = (id) => document.getElementById(id);
@@ -14,7 +13,10 @@ const captureContext = captureCanvas.getContext('2d', { willReadFrequently: fals
 
 let modelLetters = [];
 let referenceLetters = [];
-let completedLetters = readCompleted();
+let completedLetters = new Set();
+let signedIn = false;
+let canAccessLessons = false;
+let lessonsOpen = false;
 let currentLesson = null;
 let cameraStream = null;
 let pollTimer = null;
@@ -22,21 +24,15 @@ let polling = false;
 let belowThresholdSince = null;
 let toastTimer = null;
 
-function readCompleted() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(COMPLETED_KEY) || '[]');
-    return new Set(Array.isArray(saved) ? saved : []);
-  } catch {
-    return new Set();
-  }
-}
-
-function saveCompleted() {
-  try {
-    localStorage.setItem(COMPLETED_KEY, JSON.stringify([...completedLetters]));
-  } catch {
-    showToast('Progress could not be saved in this browser.');
-  }
+async function saveCompleted(letter) {
+  const response = await fetch('/api/progress', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ completed: [...completedLetters, letter] })
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || 'Progress could not be saved.');
+  completedLetters = new Set(result.completed);
 }
 
 function showToast(message) {
@@ -70,8 +66,98 @@ function renderHome() {
   byId('completionCount').textContent = `${count} of ${ALPHABET.length} complete`;
   byId('completionPercent').textContent = `${percent}%`;
   byId('overallProgress').style.width = `${percent}%`;
-  byId('continueButton').textContent = count === 0 ? 'Start learning →' :
-    count === ALPHABET.length ? 'Review your letters →' : 'Continue learning →';
+  if (canAccessLessons && lessonsOpen) {
+    byId('continueButton').textContent = count === 0 ? 'Start learning →' :
+      count === ALPHABET.length ? 'Review your letters →' : 'Continue learning →';
+  }
+}
+
+function updateAccessUI() {
+  const lessonSection = byId('lessonSection');
+  byId('homeButton').hidden = !canAccessLessons;
+  lessonSection.hidden = !canAccessLessons || !lessonsOpen;
+  if (!signedIn) {
+    byId('accessMessage').textContent = 'Sign in or create an account to start learning.';
+    byId('continueButton').hidden = false;
+    byId('continueButton').textContent = 'Sign In or Create Account →';
+  } else if (!canAccessLessons) {
+    byId('accessMessage').textContent = 'Your account does not have permission to access lessons.';
+    byId('continueButton').hidden = true;
+  } else {
+    byId('accessMessage').textContent = 'Practice each letter with a visual guide, then try it from memory. Your progress is saved to your account.';
+    byId('continueButton').hidden = false;
+    byId('continueButton').textContent = lessonsOpen
+      ? 'Start learning →'
+      : 'Open My Lessons →';
+  }
+}
+
+async function showMyLessons() {
+  if (!canAccessLessons) return;
+  if (homeView.hidden) await showHome();
+  lessonsOpen = true;
+  updateAccessUI();
+  renderHome();
+  byId('lessonSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function SignIn() {
+  byId('signInButton').addEventListener('click', () => {
+     window.location.href = '/login.html';
+  });
+  byId('signOutButton').addEventListener('click', async () => {
+    const signOutButton = byId('signOutButton');
+    signOutButton.disabled = true;
+    try {
+      const response = await fetch('/api/auth/logout', { method: 'POST' });
+      if (!response.ok) throw new Error('Sign out could not be completed.');
+      setSignedIn(false);
+      lessonsOpen = false;
+      completedLetters.clear();
+      updateAccessUI();
+      await showHome();
+    } catch (error) {
+      console.error('Sign-out failed:', error);
+      showToast(error instanceof Error ? error.message : 'Sign out could not be completed.');
+    } finally {
+      signOutButton.disabled = false;
+    }
+  });
+}
+
+function setSignedIn(isSignedIn, hasLessonAccess = false) {
+  signedIn = Boolean(isSignedIn);
+  canAccessLessons = signedIn && Boolean(hasLessonAccess);
+  byId('signInButton').hidden = signedIn;
+  byId('signOutButton').hidden = !signedIn;
+  updateAccessUI();
+}
+
+async function loadAuthState() {
+  try {
+    const response = await fetch('/api/auth/session');
+    if (!response.ok) throw new Error(`Session status request failed (${response.status}).`);
+    const session = await response.json();
+    setSignedIn(session.authenticated === true, session.can_access_lessons === true);
+    completedLetters = new Set();
+    if (canAccessLessons) {
+      const progressResponse = await fetch('/api/progress');
+      const progress = await progressResponse.json();
+      if (!progressResponse.ok) {
+        throw new Error(progress.error || 'Could not load saved progress.');
+      }
+      if (!Array.isArray(progress.completed) ||
+          progress.completed.some((letter) => !ALPHABET.includes(letter))) {
+        throw new Error('The saved progress response is invalid.');
+      }
+      completedLetters = new Set(progress.completed);
+    }
+  } catch (error) {
+    console.error('Could not load sign-in status:', error);
+    setSignedIn(false);
+    completedLetters.clear();
+    showToast('Could not check sign-in status.');
+  }
 }
 
 async function showHome() {
@@ -79,6 +165,7 @@ async function showHome() {
   lessonView.hidden = true;
   homeView.hidden = false;
   currentLesson = null;
+  updateAccessUI();
   renderHome();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -112,6 +199,7 @@ function drawAttemptDots() {
 }
 
 function startLesson(letter) {
+  if (!canAccessLessons) return;
   if (!modelLetters.includes(letter) || !referenceLetters.includes(letter)) {
     showToast(`The ${letter} lesson is not available in the current model.`);
     return;
@@ -215,8 +303,16 @@ function registerSuccess() {
 
 async function completeLesson() {
   const letter = currentLesson.letter;
-  completedLetters.add(letter);
-  saveCompleted();
+  if (canAccessLessons) {
+    try {
+      await saveCompleted(letter);
+    } catch (error) {
+      console.error('Could not save lesson progress:', error);
+      showToast(error instanceof Error ? error.message : 'Progress could not be saved.');
+    }
+  } else {
+    showToast('Sign in to save your progress.');
+  }
   await stopCamera();
   document.querySelector('.lesson-layout').hidden = true;
   document.querySelector('.lesson-footnote').hidden = true;
@@ -301,17 +397,27 @@ async function stopCamera() {
 }
 
 async function initialize() {
+  SignIn();
+  await loadAuthState();
   byId('imageLoading').classList.remove('loaded');
   byId('referenceImage').addEventListener('load', () => byId('imageLoading').classList.add('loaded'));
   byId('referenceImage').addEventListener('error', () => {
     byId('imageLoading').textContent = 'Sign guide unavailable';
   });
-  byId('homeButton').addEventListener('click', () => void showHome());
+  byId('homeButton').addEventListener('click', () => void showMyLessons());
   byId('backButton').addEventListener('click', () => void showHome());
   byId('returnHomeButton').addEventListener('click', () => void showHome());
   byId('startCamera').addEventListener('click', () => void startCamera());
   byId('stopCamera').addEventListener('click', () => void stopCamera());
   byId('continueButton').addEventListener('click', () => {
+    if (!canAccessLessons) {
+      if (!signedIn) window.location.href = '/login.html';
+      return;
+    }
+    if (!lessonsOpen) {
+      void showMyLessons();
+      return;
+    }
     const next = ALPHABET.find((letter) => modelLetters.includes(letter) &&
       referenceLetters.includes(letter) && !completedLetters.has(letter));
     if (next) startLesson(next);
@@ -324,6 +430,11 @@ async function initialize() {
   window.addEventListener('beforeunload', () => {
     if (cameraStream) for (const track of cameraStream.getTracks()) track.stop();
   });
+
+  if (!canAccessLessons) {
+    renderHome();
+    return;
+  }
 
   try {
     const response = await fetch('/api/health');

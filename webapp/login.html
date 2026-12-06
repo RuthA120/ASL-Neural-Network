@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#102443">
+  <title>ASL Alphabet Learning Platform</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html" aria-label="ASL Alphabet Learning Platform home">
+      <span class="brand-mark" aria-hidden="true">A</span>
+      <span class="brand-name">ASL Alphabet<br><strong>Learning Platform</strong></span>
+    </a>
+    <a class="text-button auth-back" href="index.html">Back to learning</a>
+  </header>
+
+  <main class="auth-main">
+    <section class="auth-card" aria-labelledby="authTitle">
+      <div class="auth-mark" aria-hidden="true">A</div>
+      <div class="eyebrow muted-eyebrow">YOUR ASL STARTS HERE</div>
+      <h1 id="authTitle">Sign In</h1>
+      <p class="auth-description">Continue your journey, one sign at a time.</p>
+
+      <form id="loginForm" class="auth-form">
+        <div class="auth-field">
+          <label for="username">Username</label>
+          <input type="text" id="username" name="username" maxlength="64"
+                 autocomplete="username" required>
+        </div>
+        <div class="auth-field">
+          <label for="password">Password</label>
+          <input type="password" id="password" name="password" maxlength="1024"
+                 autocomplete="current-password" required>
+        </div>
+        <button class="primary-button auth-submit" type="submit">Sign In <span aria-hidden="true">→</span></button>
+      </form>
+
+      <p id="signupPrompt" class="auth-prompt">
+        Don't have an account? <button id="signupButton" class="auth-switch" type="button">Sign up</button>
+      </p>
+
+      <form id="signupForm" class="auth-form" hidden>
+        <div class="auth-field">
+          <label for="newUsername">Username</label>
+          <input type="text" id="newUsername" name="newUsername" maxlength="64"
+                 autocomplete="username" required>
+        </div>
+        <div class="auth-field">
+          <label for="newPassword">Password</label>
+          <input type="password" id="newPassword" name="newPassword" minlength="8"
+                 maxlength="1024" autocomplete="new-password" required>
+          <small>Use at least 8 characters.</small>
+        </div>
+        <button class="primary-button auth-submit" type="submit">Create Account <span aria-hidden="true">→</span></button>
+      </form>
+
+      <p id="loginPrompt" class="auth-prompt" hidden>
+        Already have an account? <button id="loginButton" class="auth-switch" type="button">Sign in</button>
+      </p>
+      <p id="authStatus" class="auth-status" role="status" aria-live="polite"></p>
+    </section>
+    <p class="auth-footnote"><span aria-hidden="true">◈</span> Sign in to keep your learning progress with your account.</p>
+  </main>
+  <script src="login.js" defer></script>
+</body>
+</html>
