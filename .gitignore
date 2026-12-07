@@ -10,3 +10,7 @@ data/
 outputs/
 *.pt
 *.pth
+
+# Local login credential hashes
+/credentials.json
+.env
