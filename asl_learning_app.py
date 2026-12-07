@@ -7,6 +7,7 @@ import base64
 import binascii
 import json
 import threading
+import os 
 from functools import partial
 from http.cookies import CookieError, SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -38,7 +39,7 @@ FRONTEND_DIR = ROOT / "webapp"
 DEFAULT_MODEL = ROOT / "outputs" / "landmark_rf.joblib"
 DEFAULT_MANIFEST = ROOT / "data" / "landmark_dataset" / "manifest.csv"
 DEFAULT_HAND_MODEL = ROOT / "outputs" / "hand_landmarker.task"
-CREDENTIALS_FILE = ROOT / "credentials.json"
+CREDENTIALS_FILE = Path(os.environ.get("CREDENTIALS_FILE", "credentials.json"))
 ACCEPTANCE_THRESHOLD = 10.0
 MAX_REQUEST_BYTES = 2_000_000
 MAX_AUTH_REQUEST_BYTES = 16_384
